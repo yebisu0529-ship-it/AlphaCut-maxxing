@@ -233,3 +233,4 @@ IoU はアルファ 0.5 を閾値とした一致率です。GPU は Windows Dire
 
 - [@penta2himajin](https://github.com/penta2himajin) (Kenya Nara) さんには、Apple M3 Pro 実機での検証、CoreML 版 `selected-head` 重みランク修正 (#3 / #5)、および macOS CPU セッションの `PreferCPU` 指定 (#4 / #6) を提供いただきました。
 - [@Tamanekokko](https://github.com/Tamanekokko) (TamaneKanna) さんには、`settings.rs` での `sync_all()` 呼び出し不足の指摘 (#7) と `build.rs` の Windows SDK バージョン数値ソート修正 (#8) の提案をいただきました。
+- [@TKY-27](https://github.com/TKY-27) (Ana) さんには、RGB8・RGBA8 画像の前処理で元解像度の不要な RGB バッファ確保とコピーを省く高速化・省メモリ改善 (#9) を提供いただきました。

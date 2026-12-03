@@ -2,11 +2,11 @@
 
 All notable changes to AlphaCut-maxxing are documented here. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-03
 
 ### Changed
 
-- Sample RGB8 and RGBA8 inputs directly during preprocessing, avoiding a full-resolution RGB copy while preserving model input values.
+- Sample RGB8 and RGBA8 inputs directly during preprocessing, avoiding a full-resolution RGB copy while preserving model input values (#9).
 
 ## [0.1.0] - 2026-12-03
 

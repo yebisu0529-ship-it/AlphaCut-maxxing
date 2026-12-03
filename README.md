@@ -231,3 +231,4 @@ Licensing and redistribution notices:
 
 - [@penta2himajin](https://github.com/penta2himajin) (Kenya Nara) ran Apple Silicon M3 Pro hardware validation, fixed the CoreML `selected-head` weight rank (#3 / #5), and set `PreferCPU` so macOS CPU runs avoid accidental CoreML partitions (#4 / #6).
 - [@Tamanekokko](https://github.com/Tamanekokko) (TamaneKanna) reported the missing `sync_all()` durability step in `settings.rs` (#7) and the non-numeric Windows SDK directory sort order in `build.rs` (#8).
+- [@TKY-27](https://github.com/TKY-27) (Ana) eliminated the extra full-resolution RGB copy during RGB8 and RGBA8 preprocessing while preserving bit-identical model inputs (#9).
