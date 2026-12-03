@@ -78,8 +78,27 @@ const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
 pub(crate) fn model_pixels(image: &DynamicImage, size: u32) -> Vec<f32> {
-    let rgb = image.to_rgb8();
-    let (width, height) = (rgb.width() as usize, rgb.height() as usize);
+    match image {
+        DynamicImage::ImageRgb8(rgb) => {
+            model_pixels_rgb::<3>(rgb.as_raw(), rgb.width(), rgb.height(), size)
+        }
+        DynamicImage::ImageRgba8(rgba) => {
+            model_pixels_rgb::<4>(rgba.as_raw(), rgba.width(), rgba.height(), size)
+        }
+        _ => {
+            let rgb = image.to_rgb8();
+            model_pixels_rgb::<3>(rgb.as_raw(), rgb.width(), rgb.height(), size)
+        }
+    }
+}
+
+fn model_pixels_rgb<const CHANNELS: usize>(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    size: u32,
+) -> Vec<f32> {
+    let (width, height) = (width as usize, height as usize);
     let size = size as usize;
     let plane = size * size;
     let mut normalized = vec![0.0; 3 * plane];
@@ -88,19 +107,18 @@ pub(crate) fn model_pixels(image: &DynamicImage, size: u32) -> Vec<f32> {
     // Destination rows use monotonically increasing source rows and need at most eight at a time.
     let mut cached_rows = vec![vec![[0.0; 3]; size]; 8];
     let mut row_numbers = [None; 8];
-    let pixels = rgb.as_raw();
     for (y, vertical) in y_taps.iter().enumerate() {
         for &(sy, _) in vertical {
             let slot = sy % 8;
             if row_numbers[slot] == Some(sy) {
                 continue;
             }
-            let row = &pixels[sy * width * 3..(sy + 1) * width * 3];
+            let row = &pixels[sy * width * CHANNELS..(sy + 1) * width * CHANNELS];
             for (dest, horizontal) in cached_rows[slot].iter_mut().zip(&x_taps) {
                 *dest = [0.0; 3];
                 for &(sx, weight) in horizontal {
                     for c in 0..3 {
-                        dest[c] += f32::from(row[3 * sx + c]) * weight;
+                        dest[c] += f32::from(row[CHANNELS * sx + c]) * weight;
                     }
                 }
             }
@@ -710,6 +728,73 @@ pub fn recompose_and_save_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_pixels_normalizes_rgb_into_channel_planes() {
+        let rgb = image::RgbImage::from_fn(256, 1, |x, _| {
+            let value = x as u8;
+            image::Rgb([value, value.wrapping_mul(17), 255 - value])
+        });
+        let input = DynamicImage::ImageRgb8(rgb.clone());
+        let pixels = model_pixels(&input, 256);
+        assert_eq!(pixels.len(), 3 * 256 * 256);
+        for c in 0..3 {
+            for y in 0..256 {
+                for x in 0..256 {
+                    let value = f32::from(rgb.get_pixel(x as u32, 0)[c]);
+                    let expected = (value / 255.0 - MEAN[c]) / STD[c];
+                    assert_eq!(
+                        pixels[c * 256 * 256 + y * 256 + x].to_bits(),
+                        expected.to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn model_pixels_matches_rgb_conversion() {
+        for (width, height) in [(1, 1), (1, 13), (17, 1), (7, 11), (23, 19)] {
+            let source =
+                DynamicImage::ImageRgba16(image::ImageBuffer::from_fn(width, height, |x, y| {
+                    image::Rgba([
+                        (x * 4099 + y * 8191) as u16,
+                        (x * 32749 + y * 127) as u16,
+                        (x * 16381 + y * 1021) as u16,
+                        [0, 257, 32768, 65535][((x + y) % 4) as usize],
+                    ])
+                }));
+            let mut rgba = source.to_rgba8();
+            rgba.set_color_space(image::metadata::Cicp::DISPLAY_P3)
+                .unwrap();
+            let floats =
+                DynamicImage::ImageRgba32F(image::ImageBuffer::from_fn(width, height, |x, y| {
+                    image::Rgba([x as f32 / 7.0 - 0.5, y as f32 / 3.0, 0.12345, 0.0])
+                }));
+            for input in [
+                DynamicImage::ImageRgb8(source.to_rgb8()),
+                DynamicImage::ImageRgba8(rgba),
+                DynamicImage::ImageLuma8(source.to_luma8()),
+                DynamicImage::ImageLumaA8(source.to_luma_alpha8()),
+                DynamicImage::ImageRgb16(source.to_rgb16()),
+                source.clone(),
+                DynamicImage::ImageLuma16(source.to_luma16()),
+                DynamicImage::ImageLumaA16(source.to_luma_alpha16()),
+                DynamicImage::ImageRgb32F(floats.to_rgb32f()),
+                floats,
+            ] {
+                let rgb = DynamicImage::ImageRgb8(input.to_rgb8());
+                for size in [1, 9, 32] {
+                    let actual = model_pixels(&input, size);
+                    let expected = model_pixels(&rgb, size);
+                    assert_eq!(actual.len(), expected.len());
+                    for (actual, expected) in actual.iter().zip(expected) {
+                        assert_eq!(actual.to_bits(), expected.to_bits());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn soft_alpha_preserves_transparency_and_rgb() {
