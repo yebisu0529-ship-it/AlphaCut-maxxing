@@ -2,6 +2,12 @@
 
 All notable changes to AlphaCut-maxxing are documented here. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Sample RGB8 and RGBA8 inputs directly during preprocessing, avoiding a full-resolution RGB copy while preserving model input values.
+
 ## [0.1.0] - 2026-12-03
 
 Initial open-source release shipped as `alphacut` (CLI), `alphacut-desktop` (GUI) and `AlphaCut-maxxing.app`, configured via `ALPHACUT_MODEL`, `ALPHACUT_ORT` and `ALPHACUT_COREML_CACHE` (legacy `BEN3_*` fallbacks supported).
