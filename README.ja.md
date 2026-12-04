@@ -198,6 +198,8 @@ macOS `.app`:
 
 `remove_background` と `get_engine_status` の両方が利用できます。`C:\Photos\portrait.jpg` や `/Users/you/Photos/portrait.jpg` のような絶対パスを渡すと入力の隣に保存され、`output` で別の新規 `.png` パスも指定できます。
 
+同じ画像で複数の強度を試すには、同じ MCP セッションの初回と再調整時に `remove_background` で `"reuse_mask": true` を指定します。モデルに渡す画素値と `flip_ensemble` が一致すれば、直前のマスクを使い、現在の入力画像から新しい PNG を保存します。既定値は `false` です。有効時に保持するデータは 1024px モデルで最大 16 MiB です。
+
 ## 数値一致検証
 
 `tools/check_parity.py` による Rust エンジン (`selected-head` グラフ) と ComfyUI-BEN3 PyTorch FP32 CPU ベースラインの比較結果:

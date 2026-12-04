@@ -487,6 +487,7 @@ def run_tests(args, first_abs: Path) -> Path:
                 "inputs": [str(first_abs)],
                 "output": str(strength_out),
                 "strength": 30,
+                "reuse_mask": True,
             },
         },
         req_id=9,
@@ -527,7 +528,7 @@ def run_tests(args, first_abs: Path) -> Path:
         "tools/call",
         {
             "name": "remove_background",
-            "arguments": {"inputs": [str(path.resolve()) for path in batch_paths]},
+            "arguments": {"inputs": [str(path.resolve()) for path in batch_paths], "reuse_mask": True},
         },
         req_id=10,
     )
@@ -549,6 +550,11 @@ def run_tests(args, first_abs: Path) -> Path:
             batch_source_size,
             f"batch output for {batch_path.name}",
         )
+    # The first batch image is a copy of the strength-adjusted input. Its saved
+    # mask must also produce the original cutout when rendered at strength zero.
+    if args.backend == "cpu":
+        reused_out = batch_inputs / "batch_01_cutout.png"
+        check(reused_out.read_bytes() == single_out.read_bytes(), "Reusing the mask changed the PNG")
 
     # 10. engine must now be loaded with an active device
     resp = rpc("tools/call", {"name": "get_engine_status", "arguments": {}}, req_id=11)

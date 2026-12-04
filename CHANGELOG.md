@@ -2,6 +2,12 @@
 
 All notable changes to AlphaCut-maxxing are documented here. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- MCP clients can set `reuse_mask` on consecutive `remove_background` calls to adjust cutout strength without repeating inference on the same model input.
+
 ## [0.1.1] - 2026-12-03
 
 ### Changed

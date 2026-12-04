@@ -163,6 +163,34 @@ pub struct Engine {
     device: Device,
     fallback: Option<String>,
     config: Config,
+    last_mask: Option<ModelMask>,
+}
+
+struct ModelMask {
+    pixels: Vec<f32>,
+    flip_ensemble: bool,
+    alpha: Vec<f32>,
+}
+
+impl ModelMask {
+    fn resolve(
+        previous: Option<Self>,
+        pixels: Vec<f32>,
+        flip_ensemble: bool,
+        infer: impl FnOnce(&[f32]) -> Result<Vec<f32>>,
+    ) -> Result<Self> {
+        let alpha = match previous
+            .filter(|mask| mask.flip_ensemble == flip_ensemble && mask.pixels == pixels)
+        {
+            Some(mask) => mask.alpha,
+            None => infer(&pixels)?,
+        };
+        Ok(Self {
+            pixels,
+            flip_ensemble,
+            alpha,
+        })
+    }
 }
 
 impl Engine {
@@ -221,6 +249,7 @@ impl Engine {
             device,
             fallback,
             config,
+            last_mask: None,
         })
     }
 
@@ -233,6 +262,19 @@ impl Engine {
             .map(|(cutout, _, _)| cutout)
     }
 
+    /// Reuses the last model mask when the input tensor and flip setting match.
+    /// The current source image is always composited and saved at the requested strength.
+    pub fn cut_reusing_mask(&mut self, job: &Job, options: CutOptions) -> Result<Cutout> {
+        let device = self.device;
+        let previous = self.last_mask.take();
+        let (cutout, mask) = self.process(job, options, previous)?;
+        // A flip ensemble can switch devices between its two inference passes.
+        if self.device == device {
+            self.last_mask = Some(mask);
+        }
+        Ok(cutout)
+    }
+
     /// Runs inference for `job` and returns the composited cutout together with the
     /// raw `size * size` model alpha and the model size it was produced at.
     pub fn cut_with_mask(
@@ -240,6 +282,17 @@ impl Engine {
         job: &Job,
         options: CutOptions,
     ) -> Result<(Cutout, Vec<f32>, u32)> {
+        self.last_mask = None;
+        let (cutout, mask) = self.process(job, options, None)?;
+        Ok((cutout, mask.alpha, self.size))
+    }
+
+    fn process(
+        &mut self,
+        job: &Job,
+        options: CutOptions,
+        previous: Option<ModelMask>,
+    ) -> Result<(Cutout, ModelMask)> {
         ensure!(
             (crate::MIN_STRENGTH..=crate::MAX_STRENGTH).contains(&options.strength),
             "Cutout strength must be between {} and {}",
@@ -251,14 +304,17 @@ impl Engine {
         let (image, icc_profile) = load_image_with_icc(&input)?;
         let (width, height) = image.dimensions();
         let pixels = model_pixels(&image, self.size);
-        let mut alpha = self.run_with_fallback(&pixels)?;
-        if options.flip_ensemble {
-            let size = self.size as usize;
-            let flipped_pixels = flip_nchw_horizontal(&pixels, size);
-            let flipped_alpha = self.run_with_fallback(&flipped_pixels)?;
-            alpha = average_flipped_alpha(&alpha, &flipped_alpha, size);
-        }
-        let rgba = compose(image.into_rgba8(), &alpha, self.size, options.strength);
+        let mask = ModelMask::resolve(previous, pixels, options.flip_ensemble, |pixels| {
+            let mut alpha = self.run_with_fallback(pixels)?;
+            if options.flip_ensemble {
+                let size = self.size as usize;
+                let flipped_pixels = flip_nchw_horizontal(pixels, size);
+                let flipped_alpha = self.run_with_fallback(&flipped_pixels)?;
+                alpha = average_flipped_alpha(&alpha, &flipped_alpha, size);
+            }
+            Ok(alpha)
+        })?;
+        let rgba = compose(image.into_rgba8(), &mask.alpha, self.size, options.strength);
         let output = save_png(&input, job.output.as_deref(), &rgba, icc_profile.as_deref())?;
         let cutout = Cutout {
             input,
@@ -269,7 +325,7 @@ impl Engine {
             elapsed_ms: started.elapsed().as_millis() as u64,
             fallback: self.fallback.clone(),
         };
-        Ok((cutout, alpha, self.size))
+        Ok((cutout, mask))
     }
 
     fn run_with_fallback(&mut self, pixels: &[f32]) -> Result<Vec<f32>> {
@@ -680,6 +736,30 @@ fn run(session: &mut Session, pixels: &[f32], size: u32) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_reuse_requires_the_same_input_and_flip_setting() -> Result<()> {
+        let mut calls = 0;
+        let mut infer = |_: &[f32]| {
+            calls += 1;
+            Ok(vec![calls as f32])
+        };
+        let mut previous = None;
+        let different = 0.5_f32.next_up();
+        for (pixel, flip, expected) in [
+            (0.5, false, 1.0),
+            (0.5, false, 1.0),
+            (different, false, 2.0),
+            (different, true, 3.0),
+            (different, true, 3.0),
+            (0.5, false, 4.0),
+        ] {
+            let mask = ModelMask::resolve(previous, vec![pixel], flip, &mut infer)?;
+            assert_eq!(mask.alpha, [expected]);
+            previous = Some(mask);
+        }
+        Ok(())
+    }
 
     #[test]
     #[cfg(windows)]
