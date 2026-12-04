@@ -159,7 +159,7 @@ MIT CPU ランタイムは `./tools/install-runtime-linux.sh` で配置でき、
 
 ソースから ONNX 変換を再現・変更したい場合は、`tools/prepare-model.ps1` (Windows) と `tools/prepare-model.sh` (macOS / Linux) を使ってピン留めした [BEN3 safetensors チェックポイント](https://huggingface.co/StudioYebisu-ship-it/BEN3-safetensors-ComfyUI/tree/daa332318560b94800483f8670cbaf0c5dd1c4e9) と [ComfyUI-BEN3](https://github.com/yebisu0529-ship-it/ComfyUI-BEN3/tree/cfce04a13e61694af02745df5314a39ccf09498f) の `ben3_runtime.py` を取得し、`uv` 管理の Python 3.13 環境で `tools/export_ben3.py` から `dist/model/ben3-1024.onnx` を生成できます。`--size 512|768|1024` で入力サイズを選び、`--weights` / `--reference` / `--output` でローカルファイルを再利用できます (自動探索は `ben3-1024.onnx` を探すため、`512` や `768` のカスタムモデルを使う場合は `--model`、`ALPHACUT_MODEL`、またはデスクトップ **Settings** で指定してください)。
 
-既定では [ben3-mlx](https://github.com/kikutadev/ben3-mlx/tree/6788e4467a33e3d2dd15512c48c124e13c886830) の selected-mask-head 最適化を適用し、ArgMax + Gather で未使用の 2 ヘッドを実行しません (元の 3 ヘッド構成は `--all-mask-heads` / `-AllMaskHeads`)。Rust パイプラインは Lanczos4 リサイズ、ImageNet 正規化、推論、バイリニア拡大、既存アルファとの乗算、完全透明ピクセル (`alpha == 0`) の RGB ゼロ化、ICC プロファイル保持、アトミック書き込みを行います。RGB8・RGBA8 の前処理ではデコード済みの画素を直接参照し、元解像度の RGB バッファを追加で確保しません。
+既定では [ben3-mlx](https://github.com/kikutadev/ben3-mlx/tree/6788e4467a33e3d2dd15512c48c124e13c886830) の selected-mask-head 最適化を適用し、ArgMax + Gather で未使用の 2 ヘッドを実行しません (元の 3 ヘッド構成は `--all-mask-heads` / `-AllMaskHeads`)。Rust パイプラインは Lanczos4 リサイズ、ImageNet 正規化、推論、バイリニア拡大、既存アルファとの乗算、完全透明ピクセル (`alpha == 0`) の RGB ゼロ化、ICC プロファイル保持、アトミック書き込みを行います。RGB8・RGBA8 の前処理ではデコード済みの画素を直接参照し、元解像度の RGB バッファを追加で確保しません。マスクを縦方向に拡大して合成するときは、横方向に補間した2行を再利用します。
 
 探索順序 (最初に一致したものが優先):
 

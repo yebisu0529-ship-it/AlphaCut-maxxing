@@ -2,6 +2,12 @@
 
 All notable changes to AlphaCut-maxxing are documented here. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Reuse horizontally interpolated mask rows when scaling the mask up vertically during cutout composition.
+
 ## [0.1.1] - 2026-12-03
 
 ### Changed
