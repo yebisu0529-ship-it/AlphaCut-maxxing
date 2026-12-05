@@ -8,6 +8,10 @@ All notable changes to AlphaCut-maxxing are documented here. Follows [Keep a Cha
 
 - MCP clients can set `reuse_mask` on consecutive `remove_background` calls to adjust cutout strength without repeating inference on the same model input.
 
+### Changed
+
+- Reuse horizontally interpolated mask rows when scaling the mask up vertically during cutout composition.
+
 ## [0.1.1] - 2026-12-03
 
 ### Changed
