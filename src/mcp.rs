@@ -30,6 +30,11 @@ struct CutRequest {
     flip_ensemble: bool,
     #[serde(default)]
     #[schemars(
+        description = "Set true on consecutive calls to reuse the last mask when adjusting strength. The model input and flip_ensemble must match. Defaults to false."
+    )]
+    reuse_mask: bool,
+    #[serde(default)]
+    #[schemars(
         description = "Cutout strength from -100 (softer, preserves fine hair and semi-transparent edges) to 100 (stronger, trims faint background fringes). Defaults to 0."
     )]
     strength: i32,
@@ -173,7 +178,12 @@ fn cut_batch(
             input,
             output: output.clone(),
         };
-        match engine.cut_with_options(&job, options) {
+        let result = if request.reuse_mask {
+            engine.cut_reusing_mask(&job, options)
+        } else {
+            engine.cut_with_options(&job, options)
+        };
+        match result {
             Ok(cutout) => {
                 succeeded += 1;
                 results.push(json!({"ok": true, "result": cutout}));

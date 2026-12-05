@@ -196,6 +196,8 @@ macOS `.app`:
 
 Both `remove_background` and `get_engine_status` are exposed. Pass absolute paths (e.g., `C:\Photos\portrait.jpg` or `/Users/you/Photos/portrait.jpg`); omit `output` to save beside the input or supply a new `.png` path.
 
+To try several strengths on one image, set `"reuse_mask": true` on the first `remove_background` call and on each adjustment in the same MCP session. With matching model input and `flip_ensemble`, the server reuses the last mask and writes a new PNG using the current source image. This option defaults to `false` and retains up to 16 MiB for the 1024px model when enabled.
+
 ## Numerical parity
 
 `tools/check_parity.py` compares the Rust engine (`selected-head` graph) against the pinned ComfyUI-BEN3 PyTorch FP32 CPU baseline:
