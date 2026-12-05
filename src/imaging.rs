@@ -225,19 +225,39 @@ pub fn adjust_mask(mask: f32, strength: i8) -> f32 {
 pub(crate) fn compose(mut output: RgbaImage, alpha: &[f32], size: u32, strength: i8) -> RgbaImage {
     let (width, height) = output.dimensions();
     let (horizontal, vertical) = (bilinear(width, size), bilinear(height, size));
+    let upscale_y = height > size;
     let size = size as usize;
-    for (y, row) in output.rows_mut().enumerate() {
-        let (y0, y1, fy) = vertical[y];
-        for (pixel, &(x0, x1, fx)) in row.zip(&horizontal) {
-            let top = alpha[y0 * size + x0] * (1.0 - fx) + alpha[y0 * size + x1] * fx;
-            let bottom = alpha[y1 * size + x0] * (1.0 - fx) + alpha[y1 * size + x1] * fx;
-            let raw_mask = (top * (1.0 - fy) + bottom * fy).clamp(0.0, 1.0);
-            let mask = adjust_mask(raw_mask, strength);
+    let sample = |y: usize, &(x0, x1, fx): &(usize, usize, f32)| {
+        alpha[y * size + x0] * (1.0 - fx) + alpha[y * size + x1] * fx
+    };
+    let mut rows = [Vec::new(), Vec::new()];
+    let mut cached_rows = [None; 2];
+    for (row, &(y0, y1, fy)) in output.rows_mut().zip(&vertical) {
+        let apply = |pixel: &mut image::Rgba<u8>, top: f32, bottom: f32| {
+            let mask = adjust_mask(top * (1.0 - fy) + bottom * fy, strength);
             let out_alpha = (f32::from(pixel[3]) * mask).round() as u8;
             if out_alpha == 0 {
                 pixel.0 = [0, 0, 0, 0];
             } else {
                 pixel[3] = out_alpha;
+            }
+        };
+        if upscale_y {
+            // Adjacent output rows can share both horizontally interpolated mask rows.
+            for y in [y0, y1] {
+                let slot = y % 2;
+                if cached_rows[slot] != Some(y) {
+                    rows[slot].clear();
+                    rows[slot].extend(horizontal.iter().map(|x| sample(y, x)));
+                    cached_rows[slot] = Some(y);
+                }
+            }
+            for ((pixel, &top), &bottom) in row.zip(&rows[y0 % 2]).zip(&rows[y1 % 2]) {
+                apply(pixel, top, bottom);
+            }
+        } else {
+            for (pixel, x) in row.zip(&horizontal) {
+                apply(pixel, sample(y0, x), sample(y1, x));
             }
         }
     }
@@ -801,6 +821,15 @@ mod tests {
         let image = RgbaImage::from_pixel(2, 1, image::Rgba([15, 75, 152, 128]));
         let output = compose(image, &[0.25, 0.75, 0.25, 0.75], 2, 0);
         assert_eq!(output.as_raw(), &[15, 75, 152, 32, 15, 75, 152, 96]);
+    }
+
+    #[test]
+    fn compose_interpolates_across_mask_rows() {
+        let mask = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+        let image = RgbaImage::from_pixel(2, 6, image::Rgba([15, 75, 152, 128]));
+        let output = compose(image, &mask, 3, 0);
+        let alpha: Vec<_> = output.pixels().map(|p| p[3]).collect();
+        assert_eq!(alpha, [0, 96, 8, 80, 24, 48, 48, 24, 80, 8, 96, 0]);
     }
 
     #[test]
