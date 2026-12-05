@@ -61,7 +61,7 @@ macOS / Linux では `./alphacut` を同じサブコマンドで実行します�
 
 同じエンジンを Model Context Protocol (stdio) 経由で提供します。プロセスを起動したままにすると読み込み済みモデルを再利用でき、起動ユーザーと同じファイルシステム権限で動作します。
 
-- `remove_background` は `inputs` (絶対パス 1 から 64 枚)、任意の `output` (単一入力時の新規 `.png` 絶対パス)、任意の `flip_ensemble`、`strength` (`-100` から `100`、既定 `0`) を受け取り、画像ごとの成否・出力パス・解像度・デバイスを返します。
+- `remove_background` は `inputs` (絶対パス 1 から 64 枚)、任意の `output` (単一入力時の新規 `.png` 絶対パス)、任意の `flip_ensemble`、`reuse_mask` (既定 `false`)、`strength` (`-100` から `100`、既定 `0`) を受け取り、画像ごとの成否・出力パス・解像度・デバイスを返します。
 - `get_engine_status` は解決済みモデル、ランタイム、アクティブなバックエンドとデバイスを返します (最初の `remove_background` 呼び出し前は `engine_loaded: false`、`active_device` は `null`)。
 
 ## 対応プラットフォーム
@@ -235,4 +235,4 @@ IoU はアルファ 0.5 を閾値とした一致率です。GPU は Windows Dire
 
 - [@penta2himajin](https://github.com/penta2himajin) (Kenya Nara) さんには、Apple M3 Pro 実機での検証、CoreML 版 `selected-head` 重みランク修正 (#3 / #5)、および macOS CPU セッションの `PreferCPU` 指定 (#4 / #6) を提供いただきました。
 - [@Tamanekokko](https://github.com/Tamanekokko) (TamaneKanna) さんには、`settings.rs` での `sync_all()` 呼び出し不足の指摘 (#7) と `build.rs` の Windows SDK バージョン数値ソート修正 (#8) の提案をいただきました。
-- [@TKY-27](https://github.com/TKY-27) (Ana) さんには、RGB8・RGBA8 画像の前処理で元解像度の不要な RGB バッファ確保とコピーを省く高速化・省メモリ改善 (#9) を提供いただきました。
+- [@TKY-27](https://github.com/TKY-27) (Ana) さんには、RGB8・RGBA8 画像の前処理で元解像度の不要な RGB バッファ確保とコピーを省く高速化・省メモリ改善 (#9)、マスク縦拡大時の横方向補間行の再利用 (#10)、および MCP で切り抜き強度を再調整する際に推論を省く `reuse_mask` 対応 (#11) を提供いただきました。

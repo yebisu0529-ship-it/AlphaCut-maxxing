@@ -59,7 +59,7 @@ Install per user from **Settings** or `alphacut menu install`, remove with `menu
 
 Serves the engine over Model Context Protocol on stdio. Keep the process running to reuse the loaded model; it runs with the launching user's filesystem permissions.
 
-- `remove_background` accepts `inputs` (1 to 64 absolute image paths), optional `output` (new absolute `.png` path for a single input), optional `flip_ensemble` and optional `strength` (`-100` to `100`, default `0`), returning per-image status, output path, dimensions and device.
+- `remove_background` accepts `inputs` (1 to 64 absolute image paths), optional `output` (new absolute `.png` path for a single input), optional `flip_ensemble`, optional `reuse_mask` (default `false`) and optional `strength` (`-100` to `100`, default `0`), returning per-image status, output path, dimensions and device.
 - `get_engine_status` reports the resolved model, runtime library, active backend and device (`engine_loaded: false` and `active_device` `null` before the first `remove_background` call).
 
 ## Platform support
@@ -233,4 +233,4 @@ Licensing and redistribution notices:
 
 - [@penta2himajin](https://github.com/penta2himajin) (Kenya Nara) ran Apple Silicon M3 Pro hardware validation, fixed the CoreML `selected-head` weight rank (#3 / #5), and set `PreferCPU` so macOS CPU runs avoid accidental CoreML partitions (#4 / #6).
 - [@Tamanekokko](https://github.com/Tamanekokko) (TamaneKanna) reported the missing `sync_all()` durability step in `settings.rs` (#7) and the non-numeric Windows SDK directory sort order in `build.rs` (#8).
-- [@TKY-27](https://github.com/TKY-27) (Ana) eliminated the extra full-resolution RGB copy during RGB8 and RGBA8 preprocessing while preserving bit-identical model inputs (#9).
+- [@TKY-27](https://github.com/TKY-27) (Ana) eliminated the extra full-resolution RGB copy during RGB8 and RGBA8 preprocessing while preserving bit-identical model inputs (#9), reused horizontally interpolated mask rows when upscaling vertically (#10), and added MCP `reuse_mask` to skip redundant inference during strength re-adjustments (#11).
