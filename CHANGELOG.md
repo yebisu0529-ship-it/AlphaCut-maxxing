@@ -2,6 +2,15 @@
 
 All notable changes to AlphaCut-maxxing are documented here. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-10
+
+### Added
+
+- Support OmniSAM standalone ONNX models (`omnisam-fg-1024.onnx`, `omnisam-1024.onnx`, and `omnisam-video-512.onnx`) across the engine, CLI, MCP server, and desktop app while keeping `ben3-1024.onnx` supported as a selectable model and automatic fallback.
+- Learned foreground color decontamination (`fg_rgb`) for `omnisam-fg-1024.onnx` and `omnisam-video-512.onnx` applied along semi-transparent edges (`raw_alpha < 0.999`) during PNG export, MCP mask reuse, live desktop preview, and `Save adjusted PNG`.
+- Stateful temporal ConvGRU recurrence via `--sequence` (`alphacut cut`) and `sequence` (MCP `remove_background`) for ordered frame sequences on `omnisam-video-512.onnx`.
+- Automatic model discovery priority (`omnisam-fg-1024.onnx` -> `omnisam-1024.onnx` -> `ben3-1024.onnx`), directory and preset (`omnisam-fg`, `omnisam`, `omnisam-video`, `ben3`) resolution for `--model` / `ALPHACUT_MODEL`, `model_kind` / `model_size` reporting in `doctor` and `get_engine_status`, and one-click detected model chips in desktop **Settings**.
+
 ## [0.1.2] - 2026-12-06
 
 ### Added
