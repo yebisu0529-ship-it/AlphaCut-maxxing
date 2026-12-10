@@ -38,6 +38,11 @@ struct CutRequest {
         description = "Cutout strength from -100 (softer, preserves fine hair and semi-transparent edges) to 100 (stronger, trims faint background fringes). Defaults to 0."
     )]
     strength: i32,
+    #[serde(default)]
+    #[schemars(
+        description = "Keep temporal ConvGRU hidden state across ordered inputs when using a VideoTemporal model (`omnisam-video-512.onnx`). Defaults to false."
+    )]
+    sequence: bool,
 }
 
 struct CutoutServer {
@@ -49,7 +54,7 @@ struct CutoutServer {
 #[tool_router]
 impl CutoutServer {
     #[tool(
-        description = "Remove the background from local image files using AlphaCut-maxxing (BEN3). Write new transparent PNG files and return their paths. The original files are preserved."
+        description = "Remove the background from local image files using AlphaCut-maxxing (OmniSAM with optional learned foreground color decontamination, or BEN3). Write new transparent PNG files and return their paths. The original files are preserved."
     )]
     async fn remove_background(
         &self,
@@ -95,7 +100,7 @@ impl CutoutServer {
 impl ServerHandler for CutoutServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("AlphaCut-maxxing removes image backgrounds locally. Use remove_background with absolute local image paths (optional flip_ensemble for tricky edges), or get_engine_status to inspect model and GPU/CPU readiness.")
+            .with_instructions("AlphaCut-maxxing removes image backgrounds locally with OmniSAM (supporting learned fg_rgb color decontamination and temporal video sequences) or BEN3. Use remove_background with absolute local image paths (optional flip_ensemble or sequence), or get_engine_status to inspect model and GPU/CPU readiness.")
     }
 }
 
@@ -159,6 +164,7 @@ fn cut_batch(
     let options = CutOptions {
         flip_ensemble: request.flip_ensemble,
         strength: request.strength as i8,
+        sequence: request.sequence,
     };
     let mut engine = engine.lock().unwrap_or_else(|poisoned| {
         let mut guard = poisoned.into_inner();
@@ -170,6 +176,17 @@ fn cut_batch(
         *engine = Some(Engine::open(config)?);
     }
     let engine = engine.as_mut().expect("engine is initialized");
+    if options.sequence {
+        ensure!(
+            engine.model_kind().is_video_temporal(),
+            "Sequence mode requires a VideoTemporal model (such as omnisam-video-512.onnx)"
+        );
+        ensure!(
+            !options.flip_ensemble,
+            "flip_ensemble cannot be combined with sequence mode"
+        );
+        engine.reset_temporal_state();
+    }
     let mut succeeded = 0;
     let mut results = Vec::with_capacity(inputs.len());
     for input in inputs {
@@ -188,11 +205,16 @@ fn cut_batch(
                 succeeded += 1;
                 results.push(json!({"ok": true, "result": cutout}));
             }
-            Err(error) => results.push(json!({
-                "ok": false,
-                "input": job.input.to_string_lossy(),
-                "error": format!("{error:#}")
-            })),
+            Err(error) => {
+                if options.sequence {
+                    engine.reset_temporal_state();
+                }
+                results.push(json!({
+                    "ok": false,
+                    "input": job.input.to_string_lossy(),
+                    "error": format!("{error:#}")
+                }));
+            }
         }
     }
     Ok(json!({"succeeded": succeeded, "failed": results.len() - succeeded, "results": results}))
@@ -203,9 +225,14 @@ fn engine_status(config: Config, engine: Arc<Mutex<Option<Engine>>>) -> Result<s
     // recover cleanly if a prior inference panic poisoned the mutex.
     let (loaded, engine_busy) = match engine.try_lock() {
         Ok(guard) => (
-            guard
-                .as_ref()
-                .map(|loaded| (loaded.device(), loaded.fallback().map(str::to_owned))),
+            guard.as_ref().map(|loaded| {
+                (
+                    loaded.device(),
+                    loaded.fallback().map(str::to_owned),
+                    loaded.model_kind(),
+                    loaded.model_size(),
+                )
+            }),
             false,
         ),
         Err(std::sync::TryLockError::WouldBlock) => (None, true),
@@ -216,8 +243,9 @@ fn engine_status(config: Config, engine: Arc<Mutex<Option<Engine>>>) -> Result<s
         }
     };
     let (report, engine_loaded) = match loaded {
-        Some((device, fallback)) => (
-            alphacut_maxxing::DoctorReport::from_loaded(&config, device, fallback.as_deref()),
+        Some((device, fallback, kind, size)) => (
+            alphacut_maxxing::DoctorReport::from_loaded(&config, device, fallback.as_deref())
+                .with_model_info(kind, size),
             true,
         ),
         None => (

@@ -40,6 +40,7 @@ pub struct Cutout {
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    pub fg_decontaminated: bool,
 }
 
 pub fn load_image(path: &Path) -> Result<DynamicImage> {
@@ -141,9 +142,35 @@ fn model_pixels_rgb<const CHANNELS: usize>(
     normalized
 }
 
+pub(crate) fn unnormalize_nchw(pixels: &[f32], size: usize) -> Vec<f32> {
+    let plane = size * size;
+    debug_assert_eq!(pixels.len(), 3 * plane);
+    if plane == 0 {
+        return Vec::new();
+    }
+    let mut rgb_01 = Vec::with_capacity(3 * plane);
+    for (c, channel) in pixels.chunks_exact(plane).enumerate().take(3) {
+        let (mean, std) = (MEAN[c], STD[c]);
+        rgb_01.extend(channel.iter().map(|&v| (v * std + mean).clamp(0.0, 1.0)));
+    }
+    rgb_01
+}
+
+pub(crate) fn fg_delta_from_rgb(fg_rgb: &[f32], rgb_01: &[f32]) -> Vec<f32> {
+    assert_eq!(fg_rgb.len(), rgb_01.len());
+    fg_rgb
+        .iter()
+        .zip(rgb_01.iter())
+        .map(|(&fg, &rgb)| fg.clamp(0.0, 1.0) - rgb)
+        .collect()
+}
+
 pub(crate) fn flip_nchw_horizontal(pixels: &[f32], size: usize) -> Vec<f32> {
     debug_assert_eq!(pixels.len(), 3 * size * size);
     let plane = size * size;
+    if plane == 0 {
+        return Vec::new();
+    }
     let mut flipped = vec![0.0; pixels.len()];
     for (source, target) in pixels
         .chunks_exact(plane)
@@ -158,18 +185,32 @@ pub(crate) fn flip_nchw_horizontal(pixels: &[f32], size: usize) -> Vec<f32> {
     flipped
 }
 
+pub(crate) fn average_flipped_nchw(
+    primary: &[f32],
+    flipped: &[f32],
+    channels: usize,
+    size: usize,
+) -> Vec<f32> {
+    let plane = size * size;
+    let expected = channels * plane;
+    assert_eq!(primary.len(), expected);
+    assert_eq!(flipped.len(), expected);
+    if expected == 0 {
+        return Vec::new();
+    }
+    let mut averaged = Vec::with_capacity(expected);
+    for (p_chan, f_chan) in primary.chunks_exact(plane).zip(flipped.chunks_exact(plane)) {
+        for (p_row, f_row) in p_chan.chunks_exact(size).zip(f_chan.chunks_exact(size)) {
+            for (p_val, f_val) in p_row.iter().zip(f_row.iter().rev()) {
+                averaged.push(0.5 * (p_val + f_val));
+            }
+        }
+    }
+    averaged
+}
+
 pub(crate) fn average_flipped_alpha(primary: &[f32], flipped: &[f32], size: usize) -> Vec<f32> {
-    debug_assert_eq!(primary.len(), size * size);
-    debug_assert_eq!(flipped.len(), size * size);
-    primary
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let x = index % size;
-            let y = index / size;
-            0.5 * (value + flipped[y * size + (size - 1 - x)])
-        })
-        .collect()
+    average_flipped_nchw(primary, flipped, 1, size)
 }
 
 fn lanczos4(source: usize, target: usize) -> Vec<[(usize, f32); 8]> {
@@ -222,42 +263,85 @@ pub fn adjust_mask(mask: f32, strength: i8) -> f32 {
     }
 }
 
-pub(crate) fn compose(mut output: RgbaImage, alpha: &[f32], size: u32, strength: i8) -> RgbaImage {
+#[allow(dead_code)]
+pub(crate) fn compose(output: RgbaImage, alpha: &[f32], size: u32, strength: i8) -> RgbaImage {
+    compose_with_fg(output, alpha, None, size, strength)
+}
+
+pub(crate) fn compose_with_fg(
+    mut output: RgbaImage,
+    alpha: &[f32],
+    fg_delta: Option<&[f32]>,
+    size: u32,
+    strength: i8,
+) -> RgbaImage {
     let (width, height) = output.dimensions();
+    if width == 0 || height == 0 || size == 0 {
+        return output;
+    }
     let (horizontal, vertical) = (bilinear(width, size), bilinear(height, size));
     let upscale_y = height > size;
     let size = size as usize;
-    let sample = |y: usize, &(x0, x1, fx): &(usize, usize, f32)| {
-        alpha[y * size + x0] * (1.0 - fx) + alpha[y * size + x1] * fx
+    let plane = size * size;
+    assert!(alpha.len() >= plane, "alpha mask length too short");
+    let fg_channels = fg_delta.map(|delta| {
+        assert!(delta.len() >= 3 * plane, "fg_delta length too short");
+        [
+            &delta[0..plane],
+            &delta[plane..2 * plane],
+            &delta[2 * plane..3 * plane],
+        ]
+    });
+    let sample_plane = |grid: &[f32], y: usize, &(x0, x1, fx): &(usize, usize, f32)| {
+        grid[y * size + x0] * (1.0 - fx) + grid[y * size + x1] * fx
     };
     let mut rows = [Vec::new(), Vec::new()];
     let mut cached_rows = [None; 2];
     for (row, &(y0, y1, fy)) in output.rows_mut().zip(&vertical) {
-        let apply = |pixel: &mut image::Rgba<u8>, top: f32, bottom: f32| {
-            let mask = adjust_mask(top * (1.0 - fy) + bottom * fy, strength);
-            let out_alpha = (f32::from(pixel[3]) * mask).round() as u8;
-            if out_alpha == 0 {
-                pixel.0 = [0, 0, 0, 0];
-            } else {
-                pixel[3] = out_alpha;
-            }
-        };
+        let apply =
+            |pixel: &mut image::Rgba<u8>, x: &(usize, usize, f32), top: f32, bottom: f32| {
+                let raw_alpha = (top * (1.0 - fy) + bottom * fy).clamp(0.0, 1.0);
+                let mask = adjust_mask(raw_alpha, strength);
+                let out_alpha = (f32::from(pixel[3]) * mask).round() as u8;
+                if out_alpha == 0 {
+                    pixel.0 = [0, 0, 0, 0];
+                } else {
+                    pixel[3] = out_alpha;
+                    if let Some(channels) = fg_channels
+                        && raw_alpha < 0.999
+                    {
+                        for c in 0..3 {
+                            let d = sample_plane(channels[c], y0, x) * (1.0 - fy)
+                                + sample_plane(channels[c], y1, x) * fy;
+                            pixel[c] = ((f32::from(pixel[c]) / 255.0 + d).clamp(0.0, 1.0) * 255.0)
+                                .round() as u8;
+                        }
+                    }
+                }
+            };
         if upscale_y {
             // Adjacent output rows can share both horizontally interpolated mask rows.
             for y in [y0, y1] {
                 let slot = y % 2;
                 if cached_rows[slot] != Some(y) {
                     rows[slot].clear();
-                    rows[slot].extend(horizontal.iter().map(|x| sample(y, x)));
+                    rows[slot].extend(horizontal.iter().map(|x| sample_plane(alpha, y, x)));
                     cached_rows[slot] = Some(y);
                 }
             }
-            for ((pixel, &top), &bottom) in row.zip(&rows[y0 % 2]).zip(&rows[y1 % 2]) {
-                apply(pixel, top, bottom);
+            for (((pixel, x), &top), &bottom) in
+                row.zip(&horizontal).zip(&rows[y0 % 2]).zip(&rows[y1 % 2])
+            {
+                apply(pixel, x, top, bottom);
             }
         } else {
             for (pixel, x) in row.zip(&horizontal) {
-                apply(pixel, sample(y0, x), sample(y1, x));
+                apply(
+                    pixel,
+                    x,
+                    sample_plane(alpha, y0, x),
+                    sample_plane(alpha, y1, x),
+                );
             }
         }
     }
@@ -292,6 +376,52 @@ pub fn quantize_mask_u16(alpha: &[f32]) -> Vec<u16> {
         .iter()
         .map(|&v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
         .collect()
+}
+
+/// Quantizes signed foreground color residual deltas in `[-1.0, 1.0]` into 16-bit signed integers.
+pub fn quantize_fg_delta_i16(fg_delta: &[f32]) -> Vec<i16> {
+    fg_delta
+        .iter()
+        .map(|&v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect()
+}
+
+/// Bilinearly samples a `3 * size * size` NCHW foreground residual delta into a
+/// row-major `width * height` RGB array. Returns an empty vector when the dimensions
+/// are zero or `fg_delta` is too short.
+pub fn sample_fg_delta_for_dimensions(
+    fg_delta: &[f32],
+    size: u32,
+    width: u32,
+    height: u32,
+) -> Vec<[f32; 3]> {
+    let plane = (size as usize).saturating_mul(size as usize);
+    let Some(needed) = plane.checked_mul(3) else {
+        return Vec::new();
+    };
+    if size == 0 || width == 0 || height == 0 || fg_delta.len() < needed {
+        return Vec::new();
+    }
+    let (horizontal, vertical) = (bilinear(width, size), bilinear(height, size));
+    let size = size as usize;
+    let channels = [
+        &fg_delta[0..plane],
+        &fg_delta[plane..2 * plane],
+        &fg_delta[2 * plane..3 * plane],
+    ];
+    let mut sampled = vec![[0.0; 3]; (width as usize).saturating_mul(height as usize)];
+    for (y, &(y0, y1, fy)) in vertical.iter().enumerate() {
+        let row = &mut sampled[y * width as usize..(y + 1) * width as usize];
+        for (value, &(x0, x1, fx)) in row.iter_mut().zip(&horizontal) {
+            for c in 0..3 {
+                let ch = channels[c];
+                let top = ch[y0 * size + x0] * (1.0 - fx) + ch[y0 * size + x1] * fx;
+                let bottom = ch[y1 * size + x0] * (1.0 - fx) + ch[y1 * size + x1] * fx;
+                value[c] = (top * (1.0 - fy) + bottom * fy).clamp(-1.0, 1.0);
+            }
+        }
+    }
+    sampled
 }
 
 /// Alpha at or above which a mask pixel counts as part of an object core.
@@ -730,18 +860,51 @@ pub fn recompose_and_save_png(
     mask_size: u32,
     strength: i8,
 ) -> Result<PathBuf> {
+    recompose_and_save_png_with_fg(input, output, mask_u16, None, mask_size, strength)
+}
+
+/// Recomposites the input image with a cached 16-bit `mask_size * mask_size` model
+/// mask and optional quantized foreground residual delta, applies `strength`, and
+/// saves the result like a fresh cutout run.
+pub fn recompose_and_save_png_with_fg(
+    input: &Path,
+    output: Option<&Path>,
+    mask_u16: &[u16],
+    fg_delta_i16: Option<&[i16]>,
+    mask_size: u32,
+    strength: i8,
+) -> Result<PathBuf> {
     ensure!(
         (MIN_STRENGTH..=MAX_STRENGTH).contains(&strength),
         "Cutout strength must be between {MIN_STRENGTH} and {MAX_STRENGTH}"
     );
+    let plane = (mask_size as usize).saturating_mul(mask_size as usize);
     ensure!(
-        mask_size > 0 && mask_u16.len() == (mask_size as usize).saturating_mul(mask_size as usize),
+        mask_size > 0 && mask_u16.len() == plane,
         "Invalid cached model mask dimensions"
     );
+    let fg_delta = fg_delta_i16
+        .map(|delta| {
+            let expected = plane
+                .checked_mul(3)
+                .context("Foreground delta dimensions overflow")?;
+            ensure!(
+                delta.len() == expected,
+                "Invalid cached foreground delta dimensions"
+            );
+            Ok::<Vec<f32>, anyhow::Error>(delta.iter().map(|&v| f32::from(v) / 32767.0).collect())
+        })
+        .transpose()?;
     let input = std::path::absolute(input)?;
     let (image, icc_profile) = load_image_with_icc(&input)?;
     let alpha: Vec<f32> = mask_u16.iter().map(|&v| f32::from(v) / 65535.0).collect();
-    let rgba = compose(image.into_rgba8(), &alpha, mask_size, strength);
+    let rgba = compose_with_fg(
+        image.into_rgba8(),
+        &alpha,
+        fg_delta.as_deref(),
+        mask_size,
+        strength,
+    );
     save_png(&input, output, &rgba, icc_profile.as_deref())
 }
 
@@ -1181,5 +1344,128 @@ mod tests {
         assert!(sample_mask_u16_for_dimensions(&mask, size, 0, 8).is_empty());
         assert!(sample_mask_u16_for_dimensions(&mask, size, 8, 0).is_empty());
         assert!(sample_mask_u16_for_dimensions(&mask[..mask.len() - 1], size, 8, 8).is_empty());
+    }
+
+    #[test]
+    fn unnormalize_and_fg_delta_round_trip() {
+        let rgb = image::RgbImage::from_fn(4, 4, |x, y| {
+            image::Rgb([(x * 60) as u8, (y * 60) as u8, ((x + y) * 35) as u8])
+        });
+        let input = DynamicImage::ImageRgb8(rgb);
+        let pixels = model_pixels(&input, 4);
+        let recovered = unnormalize_nchw(&pixels, 4);
+        assert_eq!(recovered.len(), 3 * 16);
+        let shifted: Vec<f32> = recovered
+            .iter()
+            .map(|&v| (v + 0.1).clamp(0.0, 1.0))
+            .collect();
+        let delta = fg_delta_from_rgb(&shifted, &recovered);
+        for (&r, &d) in recovered.iter().zip(&delta) {
+            let expected = (r + 0.1).clamp(0.0, 1.0) - r;
+            assert!((d - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn average_flipped_nchw_mirrors_and_averages_rgb_channels() {
+        let size = 2;
+        let channels = 3;
+        let primary: Vec<f32> = (0..channels * size * size).map(|i| i as f32).collect();
+        let flipped: Vec<f32> = (0..channels * size * size)
+            .map(|i| 100.0 + i as f32)
+            .collect();
+        let combined = average_flipped_nchw(&primary, &flipped, channels, size);
+        let plane = size * size;
+        for c in 0..channels {
+            for y in 0..size {
+                for x in 0..size {
+                    let p = primary[c * plane + y * size + x];
+                    let f = flipped[c * plane + y * size + (size - 1 - x)];
+                    assert_eq!(combined[c * plane + y * size + x], 0.5 * (p + f));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compose_with_fg_decontaminates_edges_and_preserves_opaque_interior_and_zero_alpha() {
+        // 3x1 pixels: transparent background (0.0), semi-transparent edge (0.5), opaque core (0.9995).
+        let image = RgbaImage::from_fn(3, 1, |x, _| match x {
+            0 => image::Rgba([200, 50, 50, 255]),
+            1 => image::Rgba([100, 100, 100, 255]),
+            _ => image::Rgba([40, 80, 120, 255]),
+        });
+        let alpha = [
+            0.0, 0.5, 0.9995, //
+            0.0, 0.5, 0.9995, //
+            0.0, 0.5, 0.9995,
+        ];
+        // Delta per channel across the 3x3 grid.
+        let mut fg_delta = vec![0.0; 3 * 9];
+        for y in 0..3 {
+            // R: +0.2 on every pixel (should affect edge x=1, be ignored on x=0 and x=2)
+            fg_delta[y * 3] = 0.2;
+            fg_delta[y * 3 + 1] = 0.2;
+            fg_delta[y * 3 + 2] = 0.2;
+            // G: -0.1
+            fg_delta[9 + y * 3 + 1] = -0.1;
+            // B: +0.1
+            fg_delta[18 + y * 3 + 1] = 0.1;
+        }
+
+        // At strength 0: x=0 zeroed, x=1 shifted, x=2 untouched because raw_alpha >= 0.999.
+        let out = compose_with_fg(image.clone(), &alpha, Some(&fg_delta), 3, 0);
+        assert_eq!(out.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(out.get_pixel(2, 0).0, [40, 80, 120, 255]);
+        let edge = out.get_pixel(1, 0).0;
+        assert_eq!(edge[0], ((100.0_f32 / 255.0 + 0.2) * 255.0).round() as u8);
+        assert_eq!(edge[1], ((100.0_f32 / 255.0 - 0.1) * 255.0).round() as u8);
+        assert_eq!(edge[2], ((100.0_f32 / 255.0 + 0.1) * 255.0).round() as u8);
+        assert_eq!(edge[3], 128);
+
+        // Even with negative strength boosting edge mask to 1.0 (e.g. raw_alpha=0.8 at strength -100),
+        // decontamination still triggers because it is gated on raw_alpha < 0.999.
+        let soft_alpha = [0.8; 9];
+        let soft_delta = vec![0.2; 3 * 9];
+        let soft_img = RgbaImage::from_pixel(1, 1, image::Rgba([100, 100, 100, 255]));
+        let soft_out = compose_with_fg(soft_img, &soft_alpha, Some(&soft_delta), 3, -100);
+        assert_eq!(soft_out.get_pixel(0, 0).0[3], 255);
+        assert_eq!(soft_out.get_pixel(0, 0).0[0], 151);
+    }
+
+    #[test]
+    fn recompose_and_save_png_with_fg_matches_compose_with_fg() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("src.png");
+        let output = dir.path().join("out.png");
+        let src = RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba([(80 + x * 40) as u8, (90 + y * 30) as u8, 120, 255])
+        });
+        src.save(&input)?;
+
+        let mask = [0.0_f32, 0.5, 0.75, 1.0];
+        let mask_u16 = quantize_mask_u16(&mask);
+        let delta = [
+            0.0_f32, 0.15, -0.1, 0.0, // R
+            0.0, -0.05, 0.1, 0.0, // G
+            0.0, 0.05, 0.05, 0.0, // B
+        ];
+        let delta_i16 = quantize_fg_delta_i16(&delta);
+
+        let saved = recompose_and_save_png_with_fg(
+            &input,
+            Some(&output),
+            &mask_u16,
+            Some(&delta_i16),
+            2,
+            10,
+        )?;
+        assert_eq!(saved, output);
+        let decoded = image::open(&output)?.into_rgba8();
+        let expected_alpha: Vec<f32> = mask_u16.iter().map(|&v| f32::from(v) / 65535.0).collect();
+        let expected_delta: Vec<f32> = delta_i16.iter().map(|&v| f32::from(v) / 32767.0).collect();
+        let expected = compose_with_fg(src, &expected_alpha, Some(&expected_delta), 2, 10);
+        assert_eq!(decoded.as_raw(), expected.as_raw());
+        Ok(())
     }
 }

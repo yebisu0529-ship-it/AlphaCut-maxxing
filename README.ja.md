@@ -4,7 +4,7 @@
 
 [English (README.md)](README.md)
 
-BEN3 モデルで画像の背景をローカルに透過させるアプリです。Rust + ONNX Runtime の単一エンジンがデスクトップアプリ (`alphacut-desktop` / `AlphaCut-maxxing.app`)、右クリックメニュー連携、CLI (`alphacut`)、MCP Server の 4 つの入り口を支えます。推論はすべて手元で完結し、全プラットフォームで GPU なしでも動作します (macOS `.app` と Linux tarball は MIT 版 ONNX Runtime 1.31.1 CPU ライブラリを同梱し、Windows 版は `install-runtime.ps1` で CPU + DirectML ランタイムを配置します)。また初回の対話操作 (`alphacut download-model`、`alphacut cut`、`alphacut-desktop`) ではシステムの `curl` 経由で API キーや Python 不要のまま `ben3-1024.onnx` を自動ダウンロードし、SHA-256 と MIT + Meta DINOv3 ライセンス付きで検証・配置します (MCP と Flect 連携では事前の取得・配置が必要です)。出力はフル解像度のソフトアルファ付き RGBA PNG として元画像の隣にアトミック保存され、元画像は変更されません。PNG / JPEG / WebP / BMP / TIFF の静止画に対応し、EXIF の向きを推論前に反映します (上限 16384x16384、50 メガピクセル)。ソースは [yebisu0529-ship-it/AlphaCut-maxxing](https://github.com/yebisu0529-ship-it/AlphaCut-maxxing) (Cargo パッケージ `alphacut-maxxing` / ライブラリ `alphacut_maxxing`)、プロダクトロゴは [assets/logo.png](assets/logo.png) です。
+OmniSAM および BEN3 モデルで画像の背景をローカルに透過させるアプリです。Rust + ONNX Runtime の単一エンジンがデスクトップアプリ (`alphacut-desktop` / `AlphaCut-maxxing.app`)、右クリックメニュー連携、CLI (`alphacut`)、MCP Server の 4 つの入り口を支えます。推論はすべて手元で完結し、全プラットフォームで GPU なしでも動作します (macOS `.app` と Linux tarball は MIT 版 ONNX Runtime 1.31.1 CPU ライブラリを同梱し、Windows 版は `install-runtime.ps1` で CPU + DirectML ランタイムを配置します)。手元に OmniSAM または BEN3 モデルがない場合、初回の対話操作 (`alphacut download-model`、`alphacut cut`、`alphacut-desktop`) ではシステムの `curl` 経由で API キーや Python 不要のまま `ben3-1024.onnx` を自動ダウンロードし、SHA-256 と MIT + Meta DINOv3 ライセンス付きで検証・配置します (MCP と Flect 連携では事前の取得・配置が必要です)。出力はフル解像度のソフトアルファ付き RGBA PNG として元画像の隣にアトミック保存され、元画像は変更されません。PNG / JPEG / WebP / BMP / TIFF の静止画に対応し、EXIF の向きを推論前に反映します (上限 16384x16384、50 メガピクセル)。ソースは [yebisu0529-ship-it/AlphaCut-maxxing](https://github.com/yebisu0529-ship-it/AlphaCut-maxxing) (Cargo パッケージ `alphacut-maxxing` / ライブラリ `alphacut_maxxing`)、プロダクトロゴは [assets/logo.png](assets/logo.png) です。
 
 ## ショーケース
 
@@ -25,7 +25,7 @@ Krea 2 のアニメキャラクターをローカルで透過した Before/After
 - 対話的な **Mask** バーで手動仕上げができます。**View** はマスクを編集せずに現在の比較表示を確認し、**Keep object** はクリックした連結前景領域 (約 10% 以上のアルファコアとソフトハロ) を残します (**Shift** + クリックで保持領域を追加)。**Remove object** は分離された不要な連結前景オブジェクトを取り除きます。
 - **Erase** / **Restore** ソフトブラシは **Brush** サイズ (`1%..=14%`) を調整でき、触れ合う被写体の分離や細部の修正をきれいに仕上げます (復元は元モデル前景の内側のみ)。**Undo** (Windows/Linux は Ctrl+Z、macOS は Cmd+Z、最大 12 ステップ) と **Reset mask** でやり直せます。
 - マスク編集とリアルタイム **Strength** スライダー (`-100` から `100`、既定 `0`、プラスで淡いフリンジを除去、マイナスで細かい髪や半透明を保持) はすべて Rust の純粋 CPU 処理で、追加 AI モデルダウンロードも GPU 要件もゼロです。**Save adjusted PNG** はキャッシュ済みマスクから再推論なしに連番付きの新規 `_cutout (N).png` として保存し、既存の出力は上書きしません。
-- カットアウト推論も GPU 不要で動作します (**Settings** の `Device: CPU`、`auto` は GPU 初期化失敗時に自動で CPU へフォールバック)。任意の `2x flip ensemble` は左右反転 2 パスの平均で髪やグラスの境界を安定させます。
+- カットアウト推論も GPU 不要で動作します (**Settings** の `Device: CPU`、`auto` は GPU 初期化失敗時に自動で CPU へフォールバック)。任意の `2x flip ensemble` は左右反転 2 パスの平均で髪やグラスの境界を安定させます。**Settings** では探索ディレクトリ内の検出済みモデル (`omnisam-fg-1024.onnx`、`omnisam-1024.onnx`、`omnisam-video-512.onnx`、`ben3-1024.onnx`、その他の `.onnx`) を `Auto` の隣からワンクリックで切り替えられ、`fg_rgb` 対応モデルでは半透明境界の色漏れ除去が有効になります (`FG decontam` 表示)。
 - 出力は `<名前>_cutout.png` (重複時は ` (2)`, ` (3)`) として保存され、結果ビューに元解像度・使用デバイス・CPU フォールバックの有無を表示します。設定は `settings.json` として `%APPDATA%\AlphaCut-maxxing` (Windows)、`~/Library/Application Support/AlphaCut-maxxing` (macOS)、`$XDG_CONFIG_HOME/alphacut-maxxing` (Linux、既定 `~/.config/alphacut-maxxing`) に保存されます。
 
 ### 右クリックメニュー / Quick Action
@@ -52,17 +52,17 @@ Krea 2 のアニメキャラクターをローカルで透過した Before/After
 
 macOS / Linux では `./alphacut` を同じサブコマンドで実行します。
 
-- `cut` は 1 枚以上の画像を処理します。`--backend auto|cpu|gpu`、`--adapter <番号>` (Windows DirectML)、`--threads <数>`、`--flip-ensemble`、`--strength -100..=100` (既定 `0`)、`--no-download` (自動モデル取得を無効化)、`--json` (入力ごとの JSON 結果)、`--profile <prefix>` (ONNX Runtime トレース)、`-o <出力PNG>` (単一入力用) を指定できます。
-- `download-model` はピン留めした `ben3-1024.onnx` を API キー不要で `StudioYebisu-ship-it/AlphaCut-maxxing-ONNX` から取得し、SHA-256 検証のうえユーザーフォルダ (`-o <出力パス>` で変更可能) へ配置して `BEN3-MIT.txt` と `DINOv3.md` を同梱します。`cut` と `alphacut-desktop` も明示モデル上書きがなければ初回時に自動取得します。
-- `doctor` は解決済みモデル、ランタイムライブラリ、要求バックエンド、アクティブデバイス、GPU フォールバック理由を表示します (`--json` 対応)。
+- `cut` は 1 枚以上の画像を処理します。`--model <パス|ディレクトリ|プリセット>` (`omnisam-fg`、`omnisam`、`omnisam-video`、`ben3`)、`--backend auto|cpu|gpu`、`--adapter <番号>` (Windows DirectML)、`--threads <数>`、`--flip-ensemble`、`--strength -100..=100` (既定 `0`)、`--sequence` (`omnisam-video-512.onnx` 使用時に連番入力へ ConvGRU 隠れ状態を引き継ぐ)、`--no-download` (自動モデル取得を無効化)、`--json` (入力ごとの JSON 結果)、`--profile <prefix>` (ONNX Runtime トレース)、`-o <出力PNG>` (単一入力用) を指定できます。
+- `download-model` はピン留めした `ben3-1024.onnx` を API キー不要で `StudioYebisu-ship-it/AlphaCut-maxxing-ONNX` から取得し、SHA-256 検証のうえユーザーフォルダ (`-o <出力パス>` で変更可能) へ配置して `BEN3-MIT.txt` と `DINOv3.md` を同梱します。`cut` と `alphacut-desktop` もローカルモデルも明示上書きも無い場合のみ初回時に自動取得します。
+- `doctor` は解決済みモデル、グラフ契約 (`Alpha only` / `Alpha + FG decontam` / `Video temporal + FG decontam`) と解像度、ランタイムライブラリ、要求バックエンド、アクティブデバイス、GPU フォールバック理由を表示します (`--json` 対応)。
 - `menu install|uninstall|status` でユーザー向け右クリック連携を管理します (`--desktop <path>` でデスクトップ実行ファイルの場所を上書き可能)。
 
 ### MCP Server (`alphacut mcp`)
 
 同じエンジンを Model Context Protocol (stdio) 経由で提供します。プロセスを起動したままにすると読み込み済みモデルを再利用でき、起動ユーザーと同じファイルシステム権限で動作します。
 
-- `remove_background` は `inputs` (絶対パス 1 から 64 枚)、任意の `output` (単一入力時の新規 `.png` 絶対パス)、任意の `flip_ensemble`、`reuse_mask` (既定 `false`)、`strength` (`-100` から `100`、既定 `0`) を受け取り、画像ごとの成否・出力パス・解像度・デバイスを返します。
-- `get_engine_status` は解決済みモデル、ランタイム、アクティブなバックエンドとデバイスを返します (最初の `remove_background` 呼び出し前は `engine_loaded: false`、`active_device` は `null`)。
+- `remove_background` は `inputs` (絶対パス 1 から 64 枚)、任意の `output` (単一入力時の新規 `.png` 絶対パス)、任意の `flip_ensemble`、`reuse_mask` (既定 `false`)、`strength` (`-100` から `100`、既定 `0`)、`sequence` (既定 `false`、`omnisam-video-512.onnx` 使用時に連続フレーム間で ConvGRU 状態を保持) を受け取り、画像ごとの成否・出力パス・解像度・デバイス・`fg_decontaminated` を返します。
+- `get_engine_status` は解決済みモデル、読み込み済みの場合はグラフ種別と入力サイズ、ランタイム、アクティブなバックエンドとデバイスを返します (最初の `remove_background` 呼び出し前は `engine_loaded: false`、`active_device` は `null`)。
 
 ## 対応プラットフォーム
 
@@ -163,8 +163,12 @@ MIT CPU ランタイムは `./tools/install-runtime-linux.sh` で配置でき、
 
 探索順序 (最初に一致したものが優先):
 
-- **明示指定** (`--model` / `--ort` フラグやデスクトップ **Settings**) が最優先で、次いで環境変数 `ALPHACUT_MODEL`、`ALPHACUT_ORT`、`ALPHACUT_COREML_CACHE`。未設定時はレガシーの `BEN3_MODEL`、`BEN3_ORT`、`BEN3_COREML_CACHE` にフォールバックします。
-- **モデル探索** は実行ファイルの隣の `model/ben3-1024.onnx`、macOS `.app` 内の `Contents/Resources/model`、ユーザーデータフォルダ内の `model/ben3-1024.onnx` の順です。
+- **明示指定** (`--model` / `--ort` フラグやデスクトップ **Settings**) が最優先で、次いで環境変数 `ALPHACUT_MODEL`、`ALPHACUT_ORT`、`ALPHACUT_COREML_CACHE`。未設定時はレガシーの `BEN3_MODEL`、`BEN3_ORT`、`BEN3_COREML_CACHE` にフォールバックします。`--model` / `ALPHACUT_MODEL` には `.onnx` ファイル、モデル入りディレクトリ (既定優先順で解決)、またはプリセット名 (`omnisam-fg`、`omnisam`、`omnisam-video`、`ben3`) を指定できます。
+- **対応 ONNX 契約**:
+  - `omnisam-fg-1024.onnx`: `pixels [1, 3, 1024, 1024]` から `(alpha, fg_rgb)` を出力し、不透明内部の元 RGB を保ったまま半透明境界 (`alpha < 0.999`) のみ学習済みデコンタミネーションを適用します。
+  - `omnisam-1024.onnx` / `ben3-1024.onnx`: `pixels [1, 3, S, S]` (`S` は `512 | 768 | 1024`) から `alpha` を出力します。
+  - `omnisam-video-512.onnx`: 時系列状態引き継ぎ (`pixels`, `prev_alpha`, `prev_valid`, `prev_rgb`, `h_prev`) から `(alpha, fg_rgb, h_next)` を出力し、`--sequence` / MCP `sequence` に対応します。
+- **モデル探索** は各探索ディレクトリ (実行ファイルの隣の `model/`、macOS `.app` 内の `Contents/Resources/model`、ユーザーデータフォルダ内の `model/`) ごとに `omnisam-fg-1024.onnx` → `omnisam-1024.onnx` → `ben3-1024.onnx` の順で探索します。
 - **ランタイム探索** は実行ファイルの隣、次いで macOS は `.app` 内の `Contents/Frameworks`・`/opt/homebrew/lib`・`/usr/local/lib`・`~/Library/Application Support/AlphaCut-maxxing`、Linux は `${XDG_DATA_HOME:-~/.local/share}/alphacut-maxxing`・`/usr/local/lib`・`/usr/lib`・`/usr/lib/x86_64-linux-gnu`・`/usr/lib/aarch64-linux-gnu`・`/usr/lib64` の順です。
 - **ユーザーフォルダ** は `%LOCALAPPDATA%\AlphaCut-maxxing` (Windows)、`~/Library/Application Support/AlphaCut-maxxing` (macOS)、`${XDG_DATA_HOME:-~/.local/share}/alphacut-maxxing` (Linux) を使い、レガシー名の `BEN3 Cutout` / `ben3-cutout` もフォールバックとして認識します。キャッシュは `~/Library/Caches/AlphaCut-maxxing/coreml-cache` (macOS) と `${XDG_CACHE_HOME:-~/.cache}/alphacut-maxxing/runtime-cache` (Linux) です。
 

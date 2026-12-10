@@ -16,7 +16,7 @@ use serde_json::json;
 #[derive(Parser)]
 #[command(
     version,
-    about = "AlphaCut-maxxing: remove image backgrounds locally with BEN3"
+    about = "AlphaCut-maxxing: remove image backgrounds locally with OmniSAM and BEN3"
 )]
 struct Cli {
     #[command(flatten)]
@@ -27,8 +27,9 @@ struct Cli {
 
 #[derive(Args)]
 struct EngineArgs {
-    /// Path to the BEN3 segmentation model. `Config` also resolves the `ALPHACUT_MODEL`
-    /// environment variable, falling back to the legacy `BEN3_MODEL`.
+    /// Path to an OmniSAM or BEN3 ONNX model file, a directory of models, or a preset name
+    /// (`omnisam-fg`, `omnisam`, `omnisam-video`, `ben3`). `Config` also resolves `ALPHACUT_MODEL`
+    /// and legacy `BEN3_MODEL`.
     #[arg(long, global = true)]
     model: Option<PathBuf>,
     /// Path to the ONNX Runtime shared library. `Config` also resolves the
@@ -64,6 +65,9 @@ enum Command {
         /// Cutout strength from -100 (softer, preserves fine hair) to 100 (stronger, removes fringes).
         #[arg(long, default_value_t = 0, allow_hyphen_values = true, value_parser = clap::value_parser!(i8).range(-100..=100))]
         strength: i8,
+        /// Preserve temporal ConvGRU state across ordered inputs (`omnisam-video-512.onnx` only).
+        #[arg(long)]
+        sequence: bool,
         /// Skip automatic download of the default BEN3 model when missing.
         #[arg(long)]
         no_download: bool,
@@ -150,6 +154,7 @@ fn main() -> Result<()> {
             profile,
             flip_ensemble,
             strength,
+            sequence,
             no_download,
         } => {
             ensure!(
@@ -185,6 +190,7 @@ fn main() -> Result<()> {
             let options = CutOptions {
                 flip_ensemble,
                 strength,
+                sequence,
             };
             run_jobs(config, jobs, json, false, options)
         }
@@ -256,6 +262,9 @@ fn doctor(config: Config, json: bool) -> Result<()> {
             "missing"
         }
     );
+    if let (Some(kind), Some(size)) = (report.model_kind, report.model_size) {
+        println!("Model graph: {} ({size}x{size})", kind.label());
+    }
     println!(
         "Runtime: {} ({})",
         report.runtime_path.display(),
@@ -343,6 +352,17 @@ fn run_jobs(
     options: CutOptions,
 ) -> Result<()> {
     let mut engine = Engine::open(config)?;
+    if options.sequence {
+        ensure!(
+            engine.model_kind().is_video_temporal(),
+            "--sequence requires a VideoTemporal model (such as omnisam-video-512.onnx)"
+        );
+        ensure!(
+            !options.flip_ensemble,
+            "--flip-ensemble cannot be combined with --sequence"
+        );
+        engine.reset_temporal_state();
+    }
     let mut failed = 0;
     let mut stdout = io::stdout().lock();
     for job in jobs {
@@ -367,6 +387,7 @@ fn run_jobs(
                             "height": &cutout.height,
                             "device": &cutout.device,
                             "elapsed_ms": &cutout.elapsed_ms,
+                            "fg_decontaminated": cutout.fg_decontaminated,
                         });
                         if let Some(fallback) = &cutout.fallback {
                             value["fallback"] = fallback.as_str().into();
@@ -380,9 +401,14 @@ fn run_jobs(
                 if let Some(message) = &cutout.fallback {
                     eprintln!("{message}");
                 }
+                let fg_tag = if cutout.fg_decontaminated {
+                    " · fg"
+                } else {
+                    ""
+                };
                 writeln!(
                     stdout,
-                    "{}  [{} · {} ms]",
+                    "{}  [{} · {} ms{fg_tag}]",
                     cutout.output.display(),
                     cutout.device.label(),
                     cutout.elapsed_ms
@@ -390,6 +416,9 @@ fn run_jobs(
             }
             Err(error) => {
                 failed += 1;
+                if options.sequence {
+                    engine.reset_temporal_state();
+                }
                 if json_lines {
                     writeln!(
                         stdout,
@@ -496,5 +525,33 @@ mod tests {
             panic!("expected cut command");
         };
         assert!(no_download);
+    }
+
+    #[test]
+    fn sequence_and_model_preset_flags_parse() {
+        let cli = Cli::parse_from([
+            "alphacut",
+            "--model",
+            "omnisam-fg",
+            "cut",
+            "--sequence",
+            "frame_001.png",
+            "frame_002.png",
+        ]);
+        assert_eq!(cli.engine.model, Some(PathBuf::from("omnisam-fg")));
+        let Command::Cut {
+            inputs, sequence, ..
+        } = cli.command
+        else {
+            panic!("expected cut command");
+        };
+        assert!(sequence);
+        assert_eq!(
+            inputs,
+            [
+                PathBuf::from("frame_001.png"),
+                PathBuf::from("frame_002.png")
+            ]
+        );
     }
 }

@@ -11,9 +11,10 @@ use std::{
 use alphacut_maxxing::{
     Backend, BrushStroke, Config, CutOptions, Cutout, DEFAULT_MODEL_BYTES, DownloadOptions,
     DownloadPhase, DownloadProgress, Engine, Job, MAX_STRENGTH, MIN_STRENGTH, ObjectPickMode,
-    SUPPORTED_EXTENSIONS, adjust_mask, apply_brush_stroke, download_default_model_with_options,
-    has_custom_model_override, load_image, menu, pick_object_in_mask, quantize_mask_u16,
-    recompose_and_save_png, sample_mask_for_dimensions, sample_mask_u16_for_dimensions,
+    SUPPORTED_EXTENSIONS, adjust_mask, apply_brush_stroke, discover_models,
+    download_default_model_with_options, has_custom_model_override, load_image, menu,
+    pick_object_in_mask, quantize_fg_delta_i16, quantize_mask_u16, recompose_and_save_png_with_fg,
+    sample_fg_delta_for_dimensions, sample_mask_for_dimensions, sample_mask_u16_for_dimensions,
     settings::{self, AppSettings, CompareMode, PreviewBackground},
     sha256_file_hex,
 };
@@ -95,6 +96,7 @@ enum WorkerRequest {
         input: PathBuf,
         expected_source_sha256: Option<String>,
         model_mask: Arc<[u16]>,
+        fg_delta: Option<Arc<[i16]>>,
         mask_size: u32,
         strength: i8,
         mask_revision: u64,
@@ -128,8 +130,12 @@ struct Completed {
     original_rgba: Option<image::RgbaImage>,
     /// Active mask resampled to the thumbnail's dimensions.
     thumb_mask: Option<Vec<f32>>,
+    /// Learned foreground color residual delta resampled to the thumbnail's dimensions.
+    thumb_fg_delta: Option<Vec<[f32; 3]>>,
     /// Original immutable full-resolution quantized model mask.
     model_mask: Arc<[u16]>,
+    /// Optional quantized full-resolution learned foreground color residual delta.
+    fg_delta: Option<Arc<[i16]>>,
     /// Active edited mask when refined interactively, matching `model_mask` dimensions.
     edited_mask: Option<Vec<u16>>,
     /// Previous `edited_mask` snapshots for undo (`None` returns to `model_mask`).
@@ -226,6 +232,7 @@ struct ImageRow {
 struct Studio {
     config: Config,
     prefs: AppSettings,
+    discovered_models: Vec<PathBuf>,
     menu_installed: bool,
     split: f32,
     mask_tool: MaskTool,
@@ -282,6 +289,7 @@ pub fn run() -> eframe::Result {
                     ..Config::default()
                 },
                 prefs,
+                discovered_models: discover_models(),
                 menu_installed: menu::is_installed(),
                 split: 0.5,
                 mask_tool: MaskTool::Inspect,
@@ -385,6 +393,7 @@ impl Studio {
                     }
                     Event::DownloadFinished(path) => {
                         self.model_download = None;
+                        self.discovered_models = discover_models();
                         self.notice = Some((
                             format!(
                                 "Downloaded verified BEN3 model to {}",
@@ -553,10 +562,10 @@ impl Studio {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Choose BEN3 model"))
+                    .add_enabled(!self.busy, egui::Button::new("Choose ONNX model"))
                     .clicked()
                     && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("BEN3 ONNX", &["onnx"])
+                        .add_filter("ONNX model", &["onnx"])
                         .pick_file()
                 {
                     self.prefs.model = Some(path);
@@ -600,6 +609,33 @@ impl Studio {
                     });
                 ui.label(RichText::new(name).color(MUTED));
             });
+            if !self.discovered_models.is_empty() {
+                let discovered = self.discovered_models.clone();
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Detected").color(MUTED));
+                    ui.add_enabled_ui(!self.busy, |ui| {
+                        if ui
+                            .selectable_label(self.prefs.model.is_none(), "Auto")
+                            .clicked()
+                        {
+                            self.prefs.model = None;
+                            self.save_prefs();
+                        }
+                        for path in discovered {
+                            let selected = self.prefs.model.as_deref() == Some(path.as_path());
+                            if ui
+                                .selectable_label(selected, filename(&path))
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                            {
+                                self.prefs.model = Some(path);
+                                self.save_prefs();
+                            }
+                        }
+                    });
+                });
+            }
             if self.model_download.is_some() {
                 ui.add_space(6.0);
                 self.draw_download_status(ui, 360.0);
@@ -824,6 +860,7 @@ impl Studio {
             saved.transparent = compose_preview_thumbnail(
                 saved.original_rgba.as_ref(),
                 saved.thumb_mask.as_deref(),
+                saved.thumb_fg_delta.as_deref(),
                 self.prefs.strength,
             );
             saved.preview_strength = self.prefs.strength;
@@ -887,6 +924,9 @@ impl Studio {
                         ))
                         .color(ACCENT),
                     );
+                    if cutout.fg_decontaminated {
+                        ui.label(RichText::new("FG decontam").color(ACCENT));
+                    }
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -934,6 +974,7 @@ impl Studio {
                             input: cutout.input.clone(),
                             expected_source_sha256: saved.source_sha256.clone(),
                             model_mask: Arc::from(saved.active_mask()),
+                            fg_delta: saved.fg_delta.clone(),
                             mask_size: saved.mask_size,
                             strength: self.prefs.strength,
                             mask_revision: saved.mask_revision,
@@ -1315,7 +1356,11 @@ impl eframe::App for Studio {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new("AlphaCut-maxxing").size(30.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.toggle_value(&mut self.settings, "Settings");
+                        if ui.toggle_value(&mut self.settings, "Settings").clicked()
+                            && self.settings
+                        {
+                            self.discovered_models = discover_models();
+                        }
                     });
                 });
                 ui.label(RichText::new("Local background removal").color(MUTED));
@@ -1436,31 +1481,50 @@ fn process_batches(
                             input,
                             output: None,
                         };
-                        match engine.cut_with_mask(
+                        match engine.cut_with_outputs(
                             &job,
                             CutOptions {
                                 flip_ensemble: batch.flip_ensemble,
                                 strength: batch.strength,
+                                sequence: false,
                             },
                         ) {
-                            Ok((cutout, alpha, mask_size)) => {
+                            Ok(outputs) => {
+                                let cutout = outputs.cutout;
+                                let mask_size = outputs.model_size;
                                 let source_sha256 = sha256_file_hex(&cutout.input).ok();
                                 let original_rgba = thumbnail_rgba(&cutout.input);
                                 let original = original_rgba.as_ref().map(color_image_from_rgba);
                                 let thumb_mask = original_rgba.as_ref().map(|rgba| {
                                     sample_mask_for_dimensions(
-                                        &alpha,
+                                        &outputs.alpha,
                                         mask_size,
                                         rgba.width(),
                                         rgba.height(),
                                     )
                                 });
+                                let thumb_fg_delta =
+                                    outputs.fg_delta.as_deref().and_then(|delta| {
+                                        original_rgba.as_ref().map(|rgba| {
+                                            sample_fg_delta_for_dimensions(
+                                                delta,
+                                                mask_size,
+                                                rgba.width(),
+                                                rgba.height(),
+                                            )
+                                        })
+                                    });
                                 let transparent = compose_preview_thumbnail(
                                     original_rgba.as_ref(),
                                     thumb_mask.as_deref(),
+                                    thumb_fg_delta.as_deref(),
                                     batch.strength,
                                 );
-                                let model_mask = Arc::from(quantize_mask_u16(&alpha));
+                                let model_mask = Arc::from(quantize_mask_u16(&outputs.alpha));
+                                let fg_delta = outputs
+                                    .fg_delta
+                                    .as_deref()
+                                    .map(|delta| Arc::from(quantize_fg_delta_i16(delta)));
                                 Event::Finished(
                                     index,
                                     Box::new(Completed {
@@ -1470,7 +1534,9 @@ fn process_batches(
                                         transparent,
                                         original_rgba,
                                         thumb_mask,
+                                        thumb_fg_delta,
                                         model_mask,
+                                        fg_delta,
                                         edited_mask: None,
                                         undo_stack: Vec::new(),
                                         mask_size,
@@ -1500,6 +1566,7 @@ fn process_batches(
                 input,
                 expected_source_sha256,
                 model_mask,
+                fg_delta,
                 mask_size,
                 strength,
                 mask_revision,
@@ -1512,7 +1579,14 @@ fn process_batches(
                             .to_owned(),
                     )
                 } else {
-                    match recompose_and_save_png(&input, None, &model_mask, mask_size, strength) {
+                    match recompose_and_save_png_with_fg(
+                        &input,
+                        None,
+                        &model_mask,
+                        fg_delta.as_deref(),
+                        mask_size,
+                        strength,
+                    ) {
                         Ok(output) => Event::Resaved(index, output, strength, mask_revision),
                         Err(error) => Event::ResaveFailed(format!("{error:#}")),
                     }
@@ -1550,15 +1624,34 @@ fn color_image_from_rgba(image: &image::RgbaImage) -> egui::ColorImage {
 fn compose_preview_thumbnail(
     original_rgba: Option<&image::RgbaImage>,
     thumb_mask: Option<&[f32]>,
+    thumb_fg_delta: Option<&[[f32; 3]]>,
     strength: i8,
 ) -> Option<egui::ColorImage> {
     let original = original_rgba?;
     let mask = thumb_mask?;
     let mut bytes = Vec::with_capacity(original.as_raw().len());
-    for (pixel, mask) in original.as_raw().as_chunks::<4>().0.iter().zip(mask) {
-        let alpha = (f32::from(pixel[3]) * adjust_mask(*mask, strength)).round() as u8;
+    for (index, (pixel, &raw_alpha)) in original
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(mask)
+        .enumerate()
+    {
+        let raw_alpha = raw_alpha.clamp(0.0, 1.0);
+        let alpha = (f32::from(pixel[3]) * adjust_mask(raw_alpha, strength)).round() as u8;
         if alpha == 0 {
             bytes.extend_from_slice(&[0, 0, 0, 0]);
+        } else if let Some(delta) = thumb_fg_delta.and_then(|d| d.get(index))
+            && raw_alpha < 0.999
+        {
+            let r =
+                ((f32::from(pixel[0]) / 255.0 + delta[0]).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g =
+                ((f32::from(pixel[1]) / 255.0 + delta[1]).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b =
+                ((f32::from(pixel[2]) / 255.0 + delta[2]).clamp(0.0, 1.0) * 255.0).round() as u8;
+            bytes.extend_from_slice(&[r, g, b, alpha]);
         } else {
             bytes.extend_from_slice(&[pixel[0], pixel[1], pixel[2], alpha]);
         }
@@ -2134,13 +2227,16 @@ mod tests {
                 device: Device::Cpu,
                 fallback: None,
                 elapsed_ms: 1,
+                fg_decontaminated: false,
             },
             source_sha256: None,
             original: None,
             transparent: None,
             original_rgba: None,
             thumb_mask: None,
+            thumb_fg_delta: None,
             model_mask,
+            fg_delta: None,
             edited_mask: None,
             undo_stack: Vec::new(),
             mask_size: 4,
@@ -2183,5 +2279,48 @@ mod tests {
         assert!(!is_generated_cutout_stem("photo_cutout ()"));
         assert!(!is_generated_cutout_stem("photo_cutout (2"));
         assert!(!is_generated_cutout_stem(""));
+    }
+
+    #[test]
+    fn compose_preview_thumbnail_applies_fg_delta_on_edges_only() {
+        let original = image::RgbaImage::from_fn(3, 1, |x, _| match x {
+            0 => image::Rgba([200, 50, 50, 255]),
+            1 => image::Rgba([100, 100, 100, 255]),
+            _ => image::Rgba([40, 80, 120, 255]),
+        });
+        let mask = [0.0_f32, 0.5, 0.9995];
+        let delta = [[0.2, 0.0, 0.0], [0.2, -0.1, 0.1], [0.2, 0.0, 0.0]];
+        let out = super::compose_preview_thumbnail(Some(&original), Some(&mask), Some(&delta), 0)
+            .expect("preview image");
+        assert_eq!(
+            out.pixels[0],
+            eframe::egui::Color32::from_rgba_unmultiplied(0, 0, 0, 0)
+        );
+        assert_eq!(
+            out.pixels[1],
+            eframe::egui::Color32::from_rgba_unmultiplied(
+                ((100.0_f32 / 255.0 + 0.2) * 255.0).round() as u8,
+                ((100.0_f32 / 255.0 - 0.1) * 255.0).round() as u8,
+                ((100.0_f32 / 255.0 + 0.1) * 255.0).round() as u8,
+                128,
+            )
+        );
+        assert_eq!(
+            out.pixels[2],
+            eframe::egui::Color32::from_rgba_unmultiplied(40, 80, 120, 255)
+        );
+
+        let soft_img = image::RgbaImage::from_pixel(1, 1, image::Rgba([100, 100, 100, 255]));
+        let soft_out = super::compose_preview_thumbnail(
+            Some(&soft_img),
+            Some(&[0.8]),
+            Some(&[[0.2, 0.0, 0.0]]),
+            -100,
+        )
+        .expect("soft preview image");
+        assert_eq!(
+            soft_out.pixels[0],
+            eframe::egui::Color32::from_rgba_unmultiplied(151, 100, 100, 255)
+        );
     }
 }
